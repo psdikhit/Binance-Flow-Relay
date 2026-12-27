@@ -35,7 +35,9 @@ async function fetchFromBinance(path) {
 app.get("/health", (req, res) => {
   res.json({ ok: true });
 });
-
+app.get("/", (req, res) => {
+  res.json({ ok: true, service: "binance-flow-relay" });
+});
 app.get("/snapshot", async (req, res) => {
   try {
     const symbol = String(req.query.symbol || "").toUpperCase();
