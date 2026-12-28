@@ -1,6 +1,6 @@
-const express = require("express");
-const app = express();
+import express from "express";
 
+const app = express();
 const PORT = process.env.PORT || 3000;
 const BINANCE_BASE = "https://api.binance.com";
 
@@ -18,7 +18,6 @@ app.get("/snapshot", async (req, res) => {
     const largeUsdt = Number(req.query.largeUsdt || 50000);
     const bufferPct = Number(req.query.bufferPct || 2.0);
 
-    // 1. Fetch recent 1h klines to calculate simple Support & Resistance (last 48 candles)
     const klinesRes = await fetch(
       `${BINANCE_BASE}/api/v3/klines?symbol=${symbol}&interval=1h&limit=48`
     );
@@ -37,7 +36,6 @@ app.get("/snapshot", async (req, res) => {
     const nearSupport = price <= support * (1 + bufferPct / 100);
     const nearResistance = price >= resistance * (1 - bufferPct / 100);
 
-    // 2. Fetch recent aggregate trades to compute large-order netDelta
     const tradesRes = await fetch(
       `${BINANCE_BASE}/api/v3/aggTrades?symbol=${symbol}&limit=500`
     );
@@ -52,9 +50,9 @@ app.get("/snapshot", async (req, res) => {
       const usdtVal = Number(t.p) * Number(t.q);
       if (usdtVal >= largeUsdt) {
         if (t.m) {
-          sellVol += usdtVal; // buyer is maker -> market sell
+          sellVol += usdtVal;
         } else {
-          buyVol += usdtVal; // market buy
+          buyVol += usdtVal;
         }
       }
     }
