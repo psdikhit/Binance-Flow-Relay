@@ -1,79 +1,77 @@
-import express from "express";
-
+const express = require("express");
 const app = express();
+
 const PORT = process.env.PORT || 3000;
+const BINANCE_BASE = "https://api.binance.com";
 
-const ENDPOINTS = [
-  "https://api.binance.com",
-  "https://api1.binance.com",
-  "https://api2.binance.com",
-  "https://api3.binance.com",
-  "https://data-api.binance.vision"
-];
-
-const ALLOWED_SYMBOLS = new Set(["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "ZECUSDT"]);
-
-async function fetchFromBinance(path) {
-  let lastErr = "unknown";
-  for (const base of ENDPOINTS) {
-    try {
-      const res = await fetch(`${base}${path}`, {
-        headers: {
-          "User-Agent": "Mozilla/5.0",
-          "Accept": "application/json"
-        }
-      });
-      if (res.ok) return await res.json();
-      lastErr = `HTTP ${res.status} (${base})`;
-    } catch (e) {
-      lastErr = e.message;
-    }
-  }
-  throw new Error(lastErr);
-}
+app.get("/", (req, res) => {
+  res.json({ ok: true, service: "binance-flow-relay" });
+});
 
 app.get("/health", (req, res) => {
   res.json({ ok: true });
 });
-app.get("/", (req, res) => {
-  res.json({ ok: true, service: "binance-flow-relay" });
-});
+
 app.get("/snapshot", async (req, res) => {
   try {
-    const symbol = String(req.query.symbol || "").toUpperCase();
+    const symbol = (req.query.symbol || "BTCUSDT").toUpperCase();
     const largeUsdt = Number(req.query.largeUsdt || 50000);
     const bufferPct = Number(req.query.bufferPct || 2.0);
 
-    if (!ALLOWED_SYMBOLS.has(symbol)) {
-      return res.status(400).json({ error: "Unsupported symbol" });
+    // 1. Fetch recent 1h klines to calculate simple Support & Resistance (last 48 candles)
+    const klinesRes = await fetch(
+      `${BINANCE_BASE}/api/v3/klines?symbol=${symbol}&interval=1h&limit=48`
+    );
+    if (!klinesRes.ok) {
+      throw new Error(`Binance klines HTTP ${klinesRes.status}`);
     }
+    const klines = await klinesRes.json();
 
-    const [tradesData, klinesData] = await Promise.all([
-      fetchFromBinance(`/api/v3/aggTrades?symbol=${symbol}&limit=1000`),
-      fetchFromBinance(`/api/v3/klines?symbol=${symbol}&interval=4h&limit=12`)
-    ]);
+    const lows = klines.map((k) => Number(k[3]));
+    const highs = klines.map((k) => Number(k[2]));
+    const price = Number(klines[klines.length - 1][4]);
 
-    let netDelta = 0;
-    for (const t of tradesData) {
-      const notional = parseFloat(t.p) * parseFloat(t.q);
-      if (notional >= largeUsdt) {
-        netDelta += t.m ? -notional : notional;
+    const support = Math.min(...lows);
+    const resistance = Math.max(...highs);
+
+    const nearSupport = price <= support * (1 + bufferPct / 100);
+    const nearResistance = price >= resistance * (1 - bufferPct / 100);
+
+    // 2. Fetch recent aggregate trades to compute large-order netDelta
+    const tradesRes = await fetch(
+      `${BINANCE_BASE}/api/v3/aggTrades?symbol=${symbol}&limit=500`
+    );
+    if (!tradesRes.ok) {
+      throw new Error(`Binance aggTrades HTTP ${tradesRes.status}`);
+    }
+    const trades = await tradesRes.json();
+
+    let buyVol = 0;
+    let sellVol = 0;
+    for (const t of trades) {
+      const usdtVal = Number(t.p) * Number(t.q);
+      if (usdtVal >= largeUsdt) {
+        if (t.m) {
+          sellVol += usdtVal; // buyer is maker -> market sell
+        } else {
+          buyVol += usdtVal; // market buy
+        }
       }
     }
 
-    const closePrice = parseFloat(klinesData[klinesData.length - 1][4]);
-    const prevLows = klinesData.slice(0, -1).map((c) => parseFloat(c[3]));
-    const support = Math.min(...prevLows);
-    const nearSupport = closePrice <= support * (1 + bufferPct / 100);
+    const netDelta = Math.round(buyVol - sellVol);
 
     res.json({
       symbol,
-      price: closePrice,
+      price,
       support,
+      resistance,
       nearSupport,
+      nearResistance,
       netDelta
     });
   } catch (err) {
+    console.error("Snapshot error:", err.message);
     res.status(502).json({ error: err.message });
   }
 });
